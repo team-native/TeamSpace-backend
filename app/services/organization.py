@@ -66,6 +66,18 @@ def load_organization() -> dict[str, Any]:
         return json.load(organization_file)
 
 
+def removed_organization_member_ids(db: Session) -> set[str]:
+    return {
+        str(record.payload.get("memberId"))
+        for record in db.scalars(
+            select(Resource).where(
+                Resource.resource_type == "organization_member_removal"
+            )
+        )
+        if (record.payload or {}).get("memberId")
+    }
+
+
 def is_admin_account(user: User) -> bool:
     roles = {str(role).strip().casefold() for role in (user.roles or [])}
     dept = str(user.department or "").strip().casefold()

@@ -37,6 +37,7 @@ from app.services.organization import (
     is_admin_account,
     load_organization,
     normalize_department_name,
+    removed_organization_member_ids,
     validate_department_name,
 )
 from app.services.security import hash_password
@@ -305,7 +306,12 @@ def get_people(
 
 def _people_items(db: Session) -> list[dict[str, Any]]:
     org_data = load_organization()
-    directory = org_data.get("members", [])
+    removed_member_ids = removed_organization_member_ids(db)
+    directory = [
+        member
+        for member in org_data.get("members", [])
+        if str(member.get("id")) not in removed_member_ids
+    ]
     groups = org_data.get("organizationChart", {}).get("groups", [])
     # 활성 상태이면서 Admin이 아닌 계정만 조회 (비활성화/삭제된 계정은 목록에서 제외)
     users = [

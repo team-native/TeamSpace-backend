@@ -54,6 +54,7 @@ from app.services.organization import (
     get_user_proposal_scopes,
     is_admin_account,
     normalize_department_name,
+    removed_organization_member_ids,
     validate_department_name,
 )
 from app.services.security import hash_password
@@ -1352,6 +1353,8 @@ def approve_signup(
     directory_member = find_directory_member(member_id) if member_id else None
     if member_id and directory_member is None:
         raise HTTPException(422, "조직도에서 해당 memberId를 찾을 수 없습니다.")
+    if member_id and member_id in removed_organization_member_ids(db):
+        raise HTTPException(409, "삭제된 조직도 구성원은 가입 승인에 연결할 수 없습니다.")
     if member_id and find_explicit_users_for_member(db, directory_member):
         raise HTTPException(409, "이미 계정이 연결된 조직도 멤버입니다.")
 
@@ -1574,6 +1577,8 @@ def patch_admin_user(
             directory_member = find_directory_member(member_id)
             if directory_member is None:
                 raise HTTPException(422, "조직도에서 해당 memberId를 찾을 수 없습니다.")
+            if member_id in removed_organization_member_ids(db):
+                raise HTTPException(409, "삭제된 조직도 구성원은 계정에 연결할 수 없습니다.")
             linked_users = find_explicit_users_for_member(db, directory_member)
             if linked_users and linked_users[0].id != target.id:
                 raise HTTPException(409, "이미 다른 계정이 연결된 조직도 멤버입니다.")
@@ -1670,7 +1675,51 @@ def delete_admin_user(
     require_admin(user)
     target = get_user_by_public_id(db, user_id)
     if target is None:
-        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+        directory_member = find_directory_member(user_id)
+        if directory_member is None:
+            raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+        linked_users = find_explicit_users_for_member(db, directory_member)
+        if linked_users:
+            raise HTTPException(
+                409,
+                "조직도 구성원에 연결된 계정이 있습니다. 먼저 해당 계정을 삭제해주세요.",
+            )
+        if user_id in removed_organization_member_ids(db):
+            return envelope({"id": user_id, "deleted": True})
+
+        db.add(
+            Resource(
+                resource_type="organization_member_removal",
+                owner_id=user.id,
+                payload={"memberId": user_id},
+            )
+        )
+        for project in db.scalars(
+            select(Resource).where(Resource.resource_type == "project")
+        ):
+            data = dict(project.payload or {})
+            member_ids = data.get("memberIds")
+            if isinstance(member_ids, list):
+                data["memberIds"] = [
+                    member_id
+                    for member_id in member_ids
+                    if str(member_id) != user_id
+                ]
+            project_members = data.get("members")
+            if isinstance(project_members, list):
+                data["members"] = [
+                    member
+                    for member in project_members
+                    if not isinstance(member, dict)
+                    or str(member.get("memberId", member.get("id", ""))) != user_id
+                ]
+            leader = data.get("leader")
+            if isinstance(leader, dict) and str(leader.get("memberId")) == user_id:
+                data["leader"] = None
+            if data != project.payload:
+                project.payload = data
+        db.commit()
+        return envelope({"id": user_id, "deleted": True})
     if target.id == user.id:
         raise HTTPException(409, "현재 로그인한 관리자 계정은 삭제할 수 없습니다.")
     target_is_admin = "admin" in {

@@ -16,6 +16,7 @@ from app.services.organization import (
     is_admin_account,
     load_organization,
     normalize_department_name,
+    removed_organization_member_ids,
 )
 
 router = APIRouter(
@@ -170,10 +171,39 @@ def get_organization(
 ):
     organization = load_organization()
     members = organization.setdefault("members", [])
+    removed_member_ids = removed_organization_member_ids(db)
+    members[:] = [
+        member
+        for member in members
+        if str(member.get("id")) not in removed_member_ids
+    ]
     for existing_member in members:
         existing_member["inOrganization"] = True
 
     groups = organization.setdefault("organizationChart", {}).setdefault("groups", [])
+    founder = organization["organizationChart"].get("founder")
+    if founder and str(founder.get("memberId")) in removed_member_ids:
+        organization["organizationChart"]["founder"] = None
+    for group in groups:
+        group["members"] = [
+            member
+            for member in group.get("members", [])
+            if str(member.get("memberId")) not in removed_member_ids
+        ]
+        group["memberCount"] = len(group["members"])
+        for leader_key in ("leader", "lead"):
+            leader = group.get(leader_key)
+            if leader and str(leader.get("memberId")) in removed_member_ids:
+                group[leader_key] = None
+    for project in organization.get("projects", []):
+        project["members"] = [
+            member
+            for member in project.get("members", [])
+            if str(member.get("memberId")) not in removed_member_ids
+        ]
+        leader = project.get("leader")
+        if leader and str(leader.get("memberId")) in removed_member_ids:
+            project["leader"] = None
     users = [
         u
         for u in db.scalars(select(User).where(User.active.is_(True)).order_by(User.id))
