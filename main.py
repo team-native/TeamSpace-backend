@@ -14,6 +14,7 @@ from app.models.resource import Resource  # noqa: F401
 from app.models.user import User  # noqa: F401
 from app.services.anonymity import anonymize_legacy_content
 from app.services.notice_schedule import publish_due_notices, scheduled_notice_worker
+from app.services.rules_seed import seed_rules
 
 
 @asynccontextmanager
@@ -21,6 +22,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         anonymize_legacy_content(db)
+        seed_rules(db)
     await asyncio.to_thread(publish_due_notices)
     notice_worker = asyncio.create_task(scheduled_notice_worker())
     try:
