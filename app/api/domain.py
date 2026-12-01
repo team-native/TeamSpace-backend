@@ -11,6 +11,7 @@ from app.models.resource import Resource
 from app.models.user import User
 from app.services.anonymity import resolve_anonymous_owner
 from app.services.organization import (
+    OFFICIAL_DEPARTMENTS,
     build_user_member_id_map,
     is_admin_account,
     load_organization,
@@ -188,7 +189,7 @@ def get_organization(
     members_by_id = {str(member.get("id")): member for member in members}
     linked_ids: set[int] = set()
     department_group_names = {
-        "NativeOps", "FA", "PMO", "Core Platform", "Design", "NativeLab", "IT"
+        "Founder", "NativeOps", "FA", "PMO", "Core Platform", "Design", "NativeLab", "IT"
     }
 
     for account in users:
@@ -272,6 +273,11 @@ def get_organization(
             organization_name in member.get("organizations", []) for member in members
         )
     return organization
+
+
+@router.get("/departments", summary="사용자 부서 선택지")
+def get_departments(_: User = Depends(get_current_user)):
+    return ok({"items": [{"name": department} for department in OFFICIAL_DEPARTMENTS]})
 
 
 def _member_subtitle(department: str, major: str) -> str:

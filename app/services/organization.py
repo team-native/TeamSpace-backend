@@ -14,6 +14,7 @@ ORGANIZATION_PATH = Path(__file__).resolve().parents[1] / "data" / "organization
 MEMBER_ID_PATTERN = re.compile(r"^member-(\d+)$")
 
 OFFICIAL_DEPARTMENTS: tuple[str, ...] = (
+    "Founder",
     "NativeOps",
     "FA",
     "NativeLab",
@@ -34,6 +35,7 @@ PROPOSAL_TARGET_DEPARTMENTS: tuple[str, ...] = (
 )
 
 DEPARTMENT_ALIASES: dict[str, str] = {
+    "founder": "Founder",
     "nativeops": "NativeOps",
     "native ops": "NativeOps",
     "fa": "FA",
