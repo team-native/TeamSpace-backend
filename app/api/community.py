@@ -479,6 +479,16 @@ def get_posts(
     )
 
 
+@router.get("/posts/popular", summary="인기 게시글 목록")
+def get_popular_posts(
+    cursor: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return get_posts(sort="likes", cursor=cursor, limit=limit, db=db, user=user)
+
+
 @router.get("/posts/{post_id}", summary="게시글 상세")
 def get_post(
     post_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)
@@ -664,9 +674,14 @@ def _proposal_view(
             is_comment_anon = bool(comment_data.get("anonymous"))
             item = {
                 "id": str(comment.id),
+                "proposalId": str(proposal.id),
                 "text": comment_data.get("text", ""),
                 "createdAt": iso(comment.created_at),
+                "updatedAt": comment_data.get("updatedAt"),
                 "anonymous": is_comment_anon,
+                "likes": int(comment_data.get("likes", 0) or 0),
+                "liked": False,
+                "replyTo": comment_data.get("replyTo"),
                 "mine": is_record_owner(comment, user),
             }
             if (
@@ -904,7 +919,13 @@ def create_proposal(
         data["author"] = user.name
     record = create_record(db, "proposal", data, None if anonymous else user)
     return envelope(
-        {"id": str(record.id), "status": "접수"}, "제안을 등록했습니다.", 201
+        {
+            "id": str(record.id),
+            "status": "접수",
+            "authorId": _single_author_identity(db, record.owner_id)["authorId"],
+        },
+        "제안을 등록했습니다.",
+        201,
     )
 
 
@@ -1175,7 +1196,12 @@ def create_post(
     else:
         data["author"] = user.name
     post = create_record(db, "post", data, None if anonymous else user)
-    return envelope({"id": str(post.id)}, "게시글을 등록했습니다.", 201)
+    author_identity = _single_author_identity(db, post.owner_id)
+    return envelope(
+        {"id": str(post.id), "authorId": author_identity["authorId"]},
+        "게시글을 등록했습니다.",
+        201,
+    )
 
 
 @router.patch("/posts/{post_id}", summary="게시글 수정 또는 임시 저장 글 공개")
@@ -1213,7 +1239,15 @@ def patch_post(
     post.payload = data
     db.commit()
     db.refresh(post)
-    return envelope({"id": post_id, "status": data["status"]}, "게시글을 수정했습니다.")
+    author_identity = _single_author_identity(db, post.owner_id)
+    return envelope(
+        {
+            "id": post_id,
+            "status": data["status"],
+            "authorId": author_identity["authorId"],
+        },
+        "게시글을 수정했습니다.",
+    )
 
 
 @router.delete("/posts/{post_id}", summary="게시글 삭제")

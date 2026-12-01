@@ -162,6 +162,9 @@ class SignupRequest(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1, max_length=100)
     dept: str
+    roles: list[Literal["Member"]] = Field(
+        default_factory=lambda: ["Member"], min_length=1, max_length=1
+    )
     password: str | None = Field(default=None, min_length=8, max_length=128)
     major: str | None = None
     cohort: str | None = None
