@@ -363,6 +363,12 @@ def create_project(
     require_admin(user)
     if not payload.get("name"):
         raise HTTPException(400, "프로젝트 이름은 필수입니다.")
+    pm_id = payload.get("pmId")
+    if pm_id is None and payload.get("pm"):
+        matches = list(db.scalars(select(User).where(User.name == payload["pm"])))
+        pm_id = matches[0].id if len(matches) == 1 else None
+    if pm_id is not None and db.get(User, int(pm_id)) is None:
+        raise HTTPException(422, "pmId에 해당하는 사용자가 없습니다.")
     slug = payload.get("slug")
     if slug and db.scalar(
         select(Resource.id).where(
@@ -378,6 +384,7 @@ def create_project(
         "progress": 0,
         "status": "진행 중",
         **payload,
+        "pmId": int(pm_id) if pm_id is not None else None,
     }
     record = create_record(db, "project", data, user)
     return envelope(

@@ -56,23 +56,39 @@ def _approval_item(record: Resource, db: Session, viewer: User) -> dict[str, Any
 
 
 def _approvers(
-    db: Session, kind: str, amount: int, author_id: int | None = None
+    db: Session,
+    kind: str,
+    amount: int,
+    author_id: int | None = None,
+    project_id: int | None = None,
 ) -> list[User]:
     users = list(db.scalars(select(User).order_by(User.id)))
     eligible = [u for u in users if u.id != author_id]
+    line: list[User] = []
+    if kind in {"비용 승인", "인력 지원"} and project_id:
+        project = db.scalar(
+            select(Resource).where(
+                Resource.resource_type == "project", Resource.id == project_id
+            )
+        )
+        pm_id = (project.payload or {}).get("pmId") if project else None
+        pm = next((u for u in eligible if u.id == pm_id), None)
+        if pm:
+            line.append(pm)
     leads = [
         u
         for u in eligible
+        if u.id not in {approver.id for approver in line}
         if u.department == "NativeOps"
         and set(u.roles or []).intersection({"Leader", "Admin", "Lead", "부서 리드"})
     ]
     if not leads:
         leads = [u for u in eligible if "Admin" in (u.roles or [])]
-    line = leads[:1]
-    if kind in {"비용 승인", "프로젝트 요청", "운영 요청"} and amount >= 300000:
+    line.extend(leads[:1])
+    if kind in {"비용 승인", "인력 지원", "프로젝트 요청", "프로젝트 승인", "운영 요청"} and amount >= 200000:
         fa = [u for u in eligible if set(u.roles or []).intersection({"FA", "Admin"})]
-        if fa and (not line or fa[0].id != line[0].id):
-            line.extend(fa[:1])
+        fa = [u for u in fa if u.id not in {approver.id for approver in line}]
+        line.extend(fa[:1])
     return line
 
 
@@ -187,6 +203,7 @@ class ApprovalCreate(BaseModel):
     amount: int | str = 0
     status: str = "결재 대기"
     project: str = ""
+    projectId: int | None = None
     useDate: str = ""
     reason: str = ""
     files: list[Any] = Field(default_factory=list)
@@ -208,6 +225,7 @@ class ApprovalPatch(BaseModel):
     amount: int | str | None = None
     status: str | None = None
     project: str | None = None
+    projectId: int | None = None
     useDate: str | None = None
     reason: str | None = None
     files: list[Any] | None = None
@@ -282,6 +300,7 @@ def create_approval(
         "project-request": "프로젝트 요청",
         "프로젝트 요청": "프로젝트 요청",
         "프로젝트 관련 요청서": "프로젝트 요청",
+        "프로젝트 승인": "프로젝트 승인",
         "operating": "운영 요청",
         "operations": "운영 요청",
         "운영 요청": "운영 요청",
@@ -309,7 +328,7 @@ def create_approval(
         raise HTTPException(422, "지원할 직군과 인원을 입력해주세요.")
     if (
         not draft
-        and kind in {"프로젝트 요청", "운영 요청", "기타 내부 문서"}
+        and kind in {"프로젝트 요청", "프로젝트 승인", "운영 요청", "기타 내부 문서"}
         and not payload.reason.strip()
     ):
         raise HTTPException(422, "요청 사유를 입력해주세요.")
@@ -324,19 +343,33 @@ def create_approval(
             "at": iso(datetime.now().astimezone()),
         }
     ]
-    approvers = [] if draft else _approvers(db, kind, amount, user.id)
+    approvers = (
+        []
+        if draft
+        else _approvers(db, kind, amount, user.id, payload.projectId)
+    )
     if not draft and not approvers:
         raise HTTPException(
             409,
             "결재를 제출하려면 본인 외의 NativeOps 리드 또는 관리자 계정이 필요합니다.",
         )
+    project_record = None
+    if payload.projectId:
+        project_record = db.scalar(
+            select(Resource).where(
+                Resource.resource_type == "project", Resource.id == payload.projectId
+            )
+        )
+        if project_record is None:
+            raise HTTPException(404, "projectId에 해당하는 프로젝트가 없습니다.")
+    pm_id = (project_record.payload or {}).get("pmId") if project_record else None
     role_labels = ["검토", "승인"]
     for index, approver in enumerate(approvers):
         line.append(
             {
                 "who": approver.name,
                 "userId": approver.id,
-                "role": role_labels[min(index, 1)],
+                "role": "확인" if approver.id == pm_id else role_labels[min(index, 1)],
                 "state": "now" if index == 0 else "wait",
                 "at": "대기",
             }
@@ -363,6 +396,7 @@ def create_approval(
             "amountValue": amount,
             "status": status_value,
             "project": payload.project,
+            "projectId": payload.projectId,
             "useDate": payload.useDate,
             "reason": payload.reason,
             "line": line,
@@ -511,6 +545,28 @@ def _decide(approval_id: str, action: str, reason: str | None, db: Session, user
         )
         if next_step is None:
             data["status"] = "승인"
+            if data.get("kind") == "프로젝트 승인" and not data.get("registeredProjectId"):
+                project_type = str(data.get("type", "Native")).strip()
+                if project_type not in {"Native", "NativeLab"}:
+                    raise HTTPException(422, "프로젝트 type은 Native 또는 NativeLab이어야 합니다.")
+                project = create_record(
+                    db,
+                    "project",
+                    {
+                        "name": data.get("title", "").strip(),
+                        "description": data.get("reason", "").strip(),
+                        "pm": data.get("pm", ""),
+                        "period": data.get("period", ""),
+                        "track": project_type,
+                        "status": "진행 중",
+                        "progress": 0,
+                        "memberIds": [],
+                        "members": [],
+                        "openings": [],
+                    },
+                    db.get(User, record.owner_id) if record.owner_id else None,
+                )
+                data["registeredProjectId"] = str(project.id)
             _notify_approval(
                 db,
                 record,

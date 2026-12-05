@@ -23,6 +23,22 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     with SessionLocal() as db:
         anonymize_legacy_content(db)
         seed_rules(db)
+        projects = db.query(Resource).filter(Resource.resource_type == "project").all()
+        users = db.query(User).all()
+        by_name: dict[str, list[User]] = {}
+        for user in users:
+            by_name.setdefault(user.name, []).append(user)
+        changed = False
+        for project in projects:
+            data = dict(project.payload or {})
+            if data.get("pmId") is None and data.get("pm"):
+                matches = by_name.get(str(data["pm"]).strip(), [])
+                if len(matches) == 1:
+                    data["pmId"] = matches[0].id
+                    project.payload = data
+                    changed = True
+        if changed:
+            db.commit()
     await asyncio.to_thread(publish_due_notices)
     notice_worker = asyncio.create_task(scheduled_notice_worker())
     try:
