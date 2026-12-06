@@ -522,7 +522,7 @@ class PostPatch(BaseModel):
 
 
 class InquiryCreate(BaseModel):
-    type: Literal["문의", "건의", "불편 신고"]
+    type: Literal["문의", "건의", "불편 신고", "책임심의"]
     dept: str = Field(min_length=1, max_length=100)
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=10000)
@@ -1514,7 +1514,11 @@ def create_inquiry(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    validated_dept = validate_department_name(payload.dept)
+    validated_dept = (
+        "Founder"
+        if payload.type == "책임심의"
+        else validate_department_name(payload.dept)
+    )
     data = payload.model_dump()
     data["dept"] = validated_dept
     anonymous = payload.anonymous
