@@ -328,6 +328,7 @@ def get_projects(
                 "milestone": data.get("milestone", ""),
                 "nextMilestone": data.get("nextMilestone", data.get("milestone", "")),
                 "pm": data.get("pm", ""),
+                "pmId": data.get("pmId"),
                 "dept": department,
                 "members": data.get("members", []),
                 "openings": selected_openings,
@@ -626,6 +627,7 @@ def project_detail(
             "due": data.get("due", ""),
             "milestone": data.get("milestone", ""),
             "pm": data.get("pm", ""),
+            "pmId": data.get("pmId"),
             "members": data.get("members", members),
             "openings": data.get("openings", []),
         }
