@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -35,11 +36,34 @@ class Settings(BaseSettings):
     # The concrete provider adapter is intentionally pending vendor selection.
     bank_provider: str | None = None
     bank_account_alias: str | None = None
-    bank_account_number: str | None = None
+    bank_account_number: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("BANK_ACCOUNT", "BANK_ACCOUNT_NUMBER"),
+    )
     bank_api_base_url: str | None = None
     bank_api_client_id: str | None = None
     bank_api_client_secret: str | None = None
     bank_api_token: str | None = None
+    codef_client_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("client_id", "CODEF_CLIENT_ID", "BANK_API_CLIENT_ID"),
+    )
+    codef_client_secret: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("client_secret", "CODEF_CLIENT_SECRET", "BANK_API_CLIENT_SECRET"),
+    )
+    codef_public_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("public_key", "CODEF_PUBLIC_KEY"),
+    )
+    bank_account_password: str | None = Field(
+        default=None, validation_alias=AliasChoices("BANK_ACCOUNT_PASSWORD")
+    )
+    bank_identity: str | None = Field(
+        default=None, validation_alias=AliasChoices("BANK_IDENTITY")
+    )
+    bank_org: str = Field(default="0034", validation_alias=AliasChoices("BANK_ORG"))
+    codef_env: str = Field(default="demo", validation_alias=AliasChoices("CODEF_ENV"))
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",

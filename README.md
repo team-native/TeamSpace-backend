@@ -55,7 +55,7 @@ python -m ruff format app main.py
 - SMTP 메일 발송 코드는 `app/services/email.py`에 있으며, 설정은 프로젝트 루트 `.env`에서 읽습니다. `.env.example`의 `SMTP_*` 항목을 메일 제공자의 SMTP 값으로 채우면 비밀번호 재설정 메일이 발송됩니다.
 - 일반적으로 포트 587은 `SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`; 포트 465는 `SMTP_USE_TLS=false`, `SMTP_USE_SSL=true`로 설정합니다. 두 옵션을 동시에 켜지 마세요. 인증이 필요한 제공자는 계정 주소를 `SMTP_USERNAME`, 앱 비밀번호를 `SMTP_PASSWORD`에 입력합니다.
 - 브라우저 푸시는 VAPID 키와 클라이언트 구독이 필요합니다. 설정하지 않아도 일반 알림 레코드는 저장되지만 실제 푸시는 전송하지 않습니다.
-- 은행 거래는 `BANK_*` 환경 변수로 서버에만 설정합니다. 은행·펌뱅킹·오픈뱅킹 업체가 정해지지 않아 현재는 거래 임포트/중복 방지/매칭 검토/확인 후 재정 반영 API와 공급자 어댑터 경계까지 준비되어 있고, 실제 `sync`는 공급자 선택 및 인증 규격에 맞는 어댑터 구현 전까지 503으로 실패 이력을 남깁니다. 운영진이 은행 또는 조회 서비스와 계약한 뒤 해당 어댑터를 연결해야 자동 조회가 시작됩니다.
+- CODEF 빠른조회는 `BANK_PROVIDER=CODEF`로 선택합니다. CODEF client 키와 계좌 인증값은 `.env.example`의 `client_id`, `client_secret`, `public_key`, `BANK_ACCOUNT`, `BANK_ACCOUNT_PASSWORD`, `BANK_IDENTITY` 키로 서버의 `.env`에만 저장합니다. 기본 환경은 데모(`CODEF_ENV=demo`, 하루 100회 제한)이며, 실제 계좌 조회 전에 CODEF에서 발급한 키와 해당 은행의 이용 승인을 확인해야 합니다. 조회 결과는 검토 대기로 저장되고 수금 내역에 자동 확정되지 않습니다.
 - 은행에서 불러온 거래는 자동 매칭만으로 재정에 반영되지 않습니다. 관리자가 프로젝트 연결을 확인하고 `confirm=true`로 확정한 뒤 `POST /finance/bank-import-commits`를 호출해야 합니다. 출금은 수금 내역 대신 지출 레코드로만 기록하며, 고유 거래 지문과 DB 고유 제약으로 중복 반영을 막습니다.
 - 반영 배치 이력은 `GET /finance/bank-import-commits`에서 담당자, 시각, 건수로 조회할 수 있습니다. 거래별 반영자와 반영 시각도 거래 목록에 포함됩니다.
 - 업로드 파일은 현재 로컬 `uploads/` 디렉터리에 저장됩니다. 배포 환경에서는 S3 등 영속 스토리지로 교체해야 합니다.
