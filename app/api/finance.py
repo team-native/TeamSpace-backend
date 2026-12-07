@@ -233,11 +233,24 @@ def get_bank_account(
         db.scalars(select(BankSyncRun).order_by(BankSyncRun.id.desc()).limit(5))
     )
     last_synced = last_successful_sync(db)
-    configured = bool(
-        settings.bank_provider
-        and settings.bank_account_number
-        and settings.bank_account_alias
-    )
+    is_codef = (settings.bank_provider or "").casefold() == "codef"
+    if is_codef:
+        configured = all(
+            (
+                settings.codef_client_id,
+                settings.codef_client_secret,
+                settings.codef_public_key,
+                settings.bank_account_number,
+                settings.bank_account_password,
+                settings.bank_identity,
+            )
+        )
+    else:
+        configured = bool(
+            settings.bank_provider
+            and settings.bank_account_number
+            and settings.bank_account_alias
+        )
     account_number = settings.bank_account_number or ""
     masked = (
         ("*" * max(len(account_number) - 4, 0) + account_number[-4:])
@@ -246,9 +259,17 @@ def get_bank_account(
     )
     return envelope(
         {
-            "connected": False,  # No bank vendor adapter is safe to claim until the provider is selected.
-            "configured": configured,
-            "connectionStatus": "provider_pending" if configured else "not_configured",
+            "connected": bool(configured),
+            "configured": bool(configured),
+            "connectionStatus": (
+                "connected"
+                if configured and last_synced
+                else "configured"
+                if configured and is_codef
+                else "provider_pending"
+                if configured
+                else "not_configured"
+            ),
             "provider": settings.bank_provider,
             "accountNumber": masked,
             "alias": settings.bank_account_alias,
