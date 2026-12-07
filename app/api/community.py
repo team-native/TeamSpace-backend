@@ -1692,17 +1692,18 @@ def get_notices(
     counts = {}
     confirmed_by_me = set()
     if notice_ids:
+        notice_id_expr = Resource.payload["noticeId"].as_string()
         counts = dict(
             db.execute(
                 select(
-                    Resource.payload["noticeId"].as_string(),
+                    notice_id_expr,
                     func.count(Resource.id),
                 )
                 .where(
                     Resource.resource_type == "notice_confirmation",
-                    Resource.payload["noticeId"].as_string().in_(notice_ids),
+                    notice_id_expr.in_(notice_ids),
                 )
-                .group_by(Resource.payload["noticeId"].as_string())
+                .group_by(notice_id_expr)
             ).all()
         )
         confirmed_by_me = set(
