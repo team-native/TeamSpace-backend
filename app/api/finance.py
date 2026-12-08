@@ -197,6 +197,7 @@ class BankImportReview(BaseModel):
     matched_project: str | None = Field(default=None, alias="matchedProject")
     confirm: bool = False
     exclude: bool = False
+    other_income: bool = Field(default=False, alias="otherIncome")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -427,6 +428,13 @@ def get_bank_imports(
             "amount": r.amount,
             "direction": r.direction,
             "matchedProject": r.matched_project,
+            "incomeType": (
+                "기타 입금"
+                if r.direction == "입금" and r.matched_contract_id is None
+                else "수주 계약"
+                if r.direction == "입금"
+                else None
+            ),
             "status": r.status,
             "confirmed": r.confirmed,
             "balanceAfter": r.balance_after,
@@ -464,13 +472,17 @@ def review_bank_import(
             {"rowId": str(record.id), "status": record.status},
             "거래를 반영 대상에서 제외했습니다.",
         )
+    if payload.other_income and record.direction != "입금":
+        raise HTTPException(422, "기타 입금은 입금 거래에만 지정할 수 있습니다.")
     if record.direction == "입금":
-        contract = (
-            db.get(Resource, record.matched_contract_id)
-            if not payload.matched_project and record.matched_contract_id
-            else None
-        )
-        if payload.matched_project:
+        contract = None
+        if not payload.other_income and not payload.matched_project:
+            contract = (
+                db.get(Resource, record.matched_contract_id)
+                if record.matched_contract_id
+                else None
+            )
+        if not payload.other_income and payload.matched_project:
             contract = db.scalar(
                 select(Resource).where(
                     Resource.resource_type == "finance_contract",
@@ -484,16 +496,25 @@ def review_bank_import(
                     ),
                 )
             )
-        if contract is None:
+            if contract is None:
+                raise HTTPException(404, "연결할 수주 계약을 찾을 수 없습니다.")
+        if contract is not None and contract.resource_type != "finance_contract":
             raise HTTPException(404, "연결할 수주 계약을 찾을 수 없습니다.")
-        if contract.resource_type != "finance_contract":
-            raise HTTPException(404, "연결할 수주 계약을 찾을 수 없습니다.")
-        if _contract_remaining(db, contract) < record.amount:
+        if contract is not None and _contract_remaining(db, contract) < record.amount:
             raise HTTPException(409, "거래 금액이 계약의 미수 잔액보다 큽니다.")
-        record.matched_contract_id = contract.id
-        record.matched_project = _contract_label(contract)
+        if contract is not None:
+            record.matched_contract_id = contract.id
+            record.matched_project = _contract_label(contract)
+        else:
+            # A confirmed deposit without a contract is handled as miscellaneous income.
+            record.matched_contract_id = None
+            record.matched_project = None
         record.confirmed = payload.confirm
-        record.status = "확인 완료" if payload.confirm else "자동 매칭"
+        record.status = (
+            "확인 완료"
+            if payload.confirm
+            else "자동 매칭" if contract is not None else "확인 필요"
+        )
     else:
         if payload.matched_project:
             raise HTTPException(422, "출금 거래는 수주 계약에 연결할 수 없습니다.")
@@ -504,6 +525,13 @@ def review_bank_import(
         {
             "rowId": str(record.id),
             "matchedProject": record.matched_project,
+            "incomeType": (
+                "기타 입금"
+                if record.direction == "입금" and record.matched_contract_id is None
+                else "수주 계약"
+                if record.direction == "입금"
+                else None
+            ),
             "confirmed": record.confirmed,
             "status": record.status,
         },
@@ -606,6 +634,7 @@ def commit_bank_imports(
     now = datetime.now(timezone.utc)
     committed: list[BankImport] = []
     imported_receipts = 0
+    imported_income = 0
     imported_expenses = 0
     for record in records:
         if record.direction == "입금":
@@ -614,42 +643,61 @@ def commit_bank_imports(
                 if record.matched_contract_id
                 else None
             )
-            if contract is None or contract.resource_type != "finance_contract":
+            if contract is not None and contract.resource_type != "finance_contract":
                 raise HTTPException(
                     409, f"거래 {record.id}에 연결된 수주 계약을 확인할 수 없습니다."
                 )
-            if _contract_remaining(db, contract) < record.amount:
-                raise HTTPException(
-                    409, f"거래 {record.id} 금액이 남은 청구액을 초과합니다."
+            if contract is None:
+                db.add(
+                    Resource(
+                        resource_type="finance_bank_income",
+                        owner_id=user.id,
+                        payload={
+                            "amount": record.amount,
+                            "date": record.transaction_at.astimezone(KST).isoformat(),
+                            "counterparty": record.counterparty,
+                            "bankImportId": str(record.id),
+                            "status": "반영 완료",
+                        },
+                    )
                 )
-            project = _contract_label(contract)
-            client = str(
-                contract.payload.get("client")
-                or contract.payload.get("customer")
-                or record.counterparty
-            )
-            allocation = _allocate_to_pools(db, record.amount)
-            db.add(
-                Resource(
-                    resource_type="finance_receipt",
-                    owner_id=user.id,
-                    payload={
-                        "client": client,
-                        "project": project,
-                        "projectId": str(contract.payload.get("projectId") or project),
-                        "amount": record.amount,
-                        "status": "입금 완료",
-                        "date": record.transaction_at.astimezone(KST).isoformat(),
-                        "bankImportId": str(record.id),
-                        "poolAllocation": allocation,
-                    },
+                imported_income += 1
+            else:
+                if _contract_remaining(db, contract) < record.amount:
+                    raise HTTPException(
+                        409, f"거래 {record.id} 금액이 남은 청구액을 초과합니다."
+                    )
+                project = _contract_label(contract)
+                client = str(
+                    contract.payload.get("client")
+                    or contract.payload.get("customer")
+                    or record.counterparty
                 )
-            )
-            contract.payload = {
-                **contract.payload,
-                "collectedAmount": _contract_collected(db, contract) + record.amount,
-            }
-            imported_receipts += 1
+                allocation = _allocate_to_pools(db, record.amount)
+                db.add(
+                    Resource(
+                        resource_type="finance_receipt",
+                        owner_id=user.id,
+                        payload={
+                            "client": client,
+                            "project": project,
+                            "projectId": str(
+                                contract.payload.get("projectId") or project
+                            ),
+                            "amount": record.amount,
+                            "status": "입금 완료",
+                            "date": record.transaction_at.astimezone(KST).isoformat(),
+                            "bankImportId": str(record.id),
+                            "poolAllocation": allocation,
+                        },
+                    )
+                )
+                contract.payload = {
+                    **contract.payload,
+                    "collectedAmount": _contract_collected(db, contract)
+                    + record.amount,
+                }
+                imported_receipts += 1
         else:
             db.add(
                 Resource(
@@ -681,6 +729,7 @@ def commit_bank_imports(
                     "committedById": str(user.id),
                     "rowCount": len(committed),
                     "receiptCount": imported_receipts,
+                    "incomeCount": imported_income,
                     "expenseCount": imported_expenses,
                     "rowIds": [str(row.id) for row in committed],
                 },
@@ -703,6 +752,7 @@ def commit_bank_imports(
         {
             "committedCount": len(committed),
             "receiptCount": imported_receipts,
+            "incomeCount": imported_income,
             "expenseCount": imported_expenses,
             "committedAt": now.isoformat(),
             "rowIds": [str(row.id) for row in committed],

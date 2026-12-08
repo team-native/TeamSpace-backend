@@ -697,11 +697,21 @@ def finance_summary(
             select(Resource).where(Resource.resource_type == "finance_bank_expense")
         )
     )
+    bank_incomes = list(
+        db.scalars(
+            select(Resource).where(Resource.resource_type == "finance_bank_income")
+        )
+    )
     collected = [r for r in receipts if r.payload.get("status") == "입금 완료"]
     month_income = sum(
         int(r.payload.get("amount", 0))
         for r in collected
         if str(r.payload.get("date", "")).startswith(selected_month)
+    )
+    month_income += sum(
+        int(income.payload.get("amount", 0) or 0)
+        for income in bank_incomes
+        if str(income.payload.get("date", "")).startswith(selected_month)
     )
     month_expense = sum(
         int(a.payload.get("amountValue", 0) or 0)
@@ -758,7 +768,7 @@ def finance_summary(
         flow_months = sorted(
             {
                 str(r.payload.get("date", ""))[:7]
-                for r in collected + bank_expenses
+                for r in collected + bank_expenses + bank_incomes
                 if str(r.payload.get("date", ""))[:7]
             }
         )
@@ -766,8 +776,8 @@ def finance_summary(
             {
                 "month": month,
                 "income": sum(
-                    int(r.payload.get("amount", 0))
-                    for r in collected
+                    int(r.payload.get("amount", 0) or 0)
+                    for r in collected + bank_incomes
                     if str(r.payload.get("date", "")).startswith(month)
                 ),
                 "expense": sum(
