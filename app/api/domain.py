@@ -311,7 +311,14 @@ def get_departments(_: User = Depends(get_current_user)):
 
 
 def _member_subtitle(department: str, major: str) -> str:
-    if department in {"NativeLab", "NativeOps", "FA", "IT"}:
+    if department in {
+        "NativeLab",
+        "NativeOps",
+        "FA",
+        "IT",
+        "StudyLead",
+        "OperationsLead",
+    }:
         return f"{department} · {major}" if major else department
     return major or department
 
