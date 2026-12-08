@@ -17,6 +17,45 @@
       "title": "Leader · iOS",
       "role": "Founder"
     },
+    "hierarchy": {
+      "Founder": "김준표",
+      "Native": {
+        "NativeOps": {
+          "members": [
+            { "role": "Leader", "name": "이시우" },
+            { "role": "OperationsLeader", "name": "안율" },
+            { "role": "StudyLeader", "name": "양지우" },
+            { "role": "IT", "name": "조현" }
+          ],
+          "Study": {
+            "DevOps": {
+              "Leader": "이채율",
+              "members": ["김민규"]
+            },
+            "App": {
+              "Leader": "안율",
+              "members": ["이시우", "박지성", "옥물결", "김민준", "이수찬"]
+            },
+            "FrontEnd": {
+              "Leader": "이은지",
+              "members": ["한승희", "김은율", "양지우", "김주영"]
+            },
+            "BackEnd": {
+              "Leader": "조현",
+              "members": []
+            }
+          }
+        },
+        "NativeLab": {
+          "ViceLeader": "박지성",
+          "members": ["이시우", "이채율", "양지우"]
+        },
+        "FA": {
+          "Leader": "김민준",
+          "members": []
+        }
+      }
+    },
     "groups": [
       {
         "id": "native-ops",
