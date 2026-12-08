@@ -496,8 +496,7 @@ def review_bank_import(
                     ),
                 )
             )
-            if contract is None:
-                raise HTTPException(404, "연결할 수주 계약을 찾을 수 없습니다.")
+            # Missing contracts are saved as miscellaneous income.
         if contract is not None and contract.resource_type != "finance_contract":
             raise HTTPException(404, "연결할 수주 계약을 찾을 수 없습니다.")
         if contract is not None and _contract_remaining(db, contract) < record.amount:
