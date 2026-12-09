@@ -26,6 +26,7 @@ from app.models.bank import BankSyncRun
 from app.models.resource import Resource
 from app.models.user import User
 from app.services.anonymity import is_record_owner
+from app.services.finance_pools import allocate_to_pools, normalize_pools
 from app.services.money import parse_money
 
 router = APIRouter()
@@ -728,41 +729,22 @@ def finance_summary(
         select(Resource).where(Resource.resource_type == "finance_settings")
     )
     finance = settings_row.payload if settings_row else {}
-    pools = finance.get(
-        "pools",
-        [
-            {
-                "id": "operation",
-                "label": "운영풀",
-                "amount": 0,
-                "ratio": 60,
-                "color": "#3182f6",
-                "note": "운영 자금",
-            },
-            {
-                "id": "reserve",
-                "label": "적립풀",
-                "amount": 0,
-                "ratio": 30,
-                "color": "#7c5cff",
-                "note": "예비 자금",
-            },
-            {
-                "id": "dividend",
-                "label": "배당풀",
-                "amount": 0,
-                "ratio": 10,
-                "color": "#ff8a3d",
-                "note": "참여자 배당",
-            },
-        ],
-    )
+    pools = normalize_pools(finance.get("pools"))
     available = sum(
         int(pool.get("amount", 0)) for pool in pools if pool.get("id") == "operation"
     )
     reserve = sum(
         int(pool.get("amount", 0)) for pool in pools if pool.get("id") == "reserve"
     )
+    approved_expense_total = sum(
+        int(approval.payload.get("amountValue", 0) or 0)
+        for approval in approvals
+        if approval.payload.get("status") == "승인"
+    )
+    bank_expense_total = sum(
+        int(expense.payload.get("amount", 0) or 0) for expense in bank_expenses
+    )
+    surplus = available - approved_expense_total - bank_expense_total
     flow = finance.get("flow", [])
     if not flow:
         flow_months = sorted(
@@ -803,6 +785,7 @@ def finance_summary(
             "available": available,
             "monthlyRevenue": month_income,
             "monthlyExpense": month_expense,
+            "surplus": int(surplus),
             "externalReceipts": sum(int(r.payload.get("amount", 0)) for r in receipts),
             "reserveBalance": reserve,
         },
@@ -953,6 +936,8 @@ def create_receipt(
         if key not in payload:
             raise HTTPException(400, f"{key} 항목은 필수입니다.")
     data = {**payload, "amount": _nonnegative_money(payload["amount"], "수금")}
+    if data["status"] == "입금 완료":
+        data["poolAllocation"] = allocate_to_pools(db, data["amount"])
     record = create_record(db, "finance_receipt", data, user)
     return envelope(
         {"id": str(record.id), **record.payload}, "수금 내역을 등록했습니다.", 201
@@ -972,7 +957,13 @@ def patch_receipt(
     changes = dict(payload)
     if "amount" in changes:
         changes["amount"] = _nonnegative_money(changes["amount"], "수금")
-    updated = update_record(db, record, {**record.payload, **changes})
+    data = {**record.payload, **changes}
+    if (
+        record.payload.get("status") != "입금 완료"
+        and data.get("status") == "입금 완료"
+    ):
+        data["poolAllocation"] = allocate_to_pools(db, data.get("amount", 0))
+    updated = update_record(db, record, data)
     return envelope(
         {"id": str(updated.id), **updated.payload}, "수금 내역을 수정했습니다."
     )
@@ -1042,9 +1033,9 @@ def get_finance_settings(
     record = db.scalar(
         select(Resource).where(Resource.resource_type == "finance_settings")
     )
-    return envelope(
-        record.payload if record else {"pools": [], "flow": [], "notices": []}
-    )
+    data = dict(record.payload or {}) if record else {"flow": [], "notices": []}
+    data["pools"] = normalize_pools(data.get("pools"))
+    return envelope(data)
 
 
 @router.patch("/admin/finance/settings", summary="재무 요약 설정 수정")
@@ -1061,23 +1052,25 @@ def patch_finance_settings(
     if record:
         changes = dict(payload)
         if "pools" in changes:
-            changes["pools"] = [
+            validated_pools = [
                 {
                     **pool,
                     "amount": _nonnegative_money(pool.get("amount", 0), "풀"),
                 }
                 for pool in changes["pools"]
             ]
+            changes["pools"] = normalize_pools(validated_pools)
         data = update_record(db, record, {**record.payload, **changes})
     else:
         changes = dict(payload)
         if "pools" in changes:
-            changes["pools"] = [
+            validated_pools = [
                 {
                     **pool,
                     "amount": _nonnegative_money(pool.get("amount", 0), "풀"),
                 }
                 for pool in changes["pools"]
             ]
+            changes["pools"] = normalize_pools(validated_pools)
         data = create_record(db, "finance_settings", changes)
     return envelope(data.payload, "재무 설정을 저장했습니다.")

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.resource import Resource
@@ -289,6 +289,19 @@ def get_user_by_public_id(db: Session, public_id: str) -> User | None:
     member = find_directory_member(public_id)
     if member is not None:
         return find_user_for_member(db, member)
+    profile = db.scalar(
+        select(Resource).where(
+            Resource.resource_type == "profile",
+            or_(
+                Resource.payload["organizationMemberId"].as_string() == public_id,
+                Resource.payload["generatedMemberId"].as_string() == public_id,
+            ),
+        )
+    )
+    if profile is not None:
+        user = db.get(User, profile.owner_id)
+        if user is not None:
+            return user
     member_map = build_user_member_id_map(db)
     for uid, mapped_id in member_map.items():
         if mapped_id == public_id:
@@ -297,6 +310,8 @@ def get_user_by_public_id(db: Session, public_id: str) -> User | None:
 
 
 def get_public_user_id(db: Session, user: User) -> str:
+    if is_admin_account(user):
+        return str(user.id)
     member_id = _profile_member_id(db, user.id)
     if member_id and (
         find_directory_member(member_id) or MEMBER_ID_PATTERN.match(str(member_id))

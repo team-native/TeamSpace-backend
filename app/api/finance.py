@@ -20,6 +20,7 @@ from app.models.bank import BankImport, BankSyncRun
 from app.models.resource import Resource
 from app.models.user import User
 from app.services.bank import BankProviderUnavailable, fetch_transactions
+from app.services.finance_pools import allocate_to_pools as _allocate_to_pools
 from app.services.money import parse_money
 
 router = APIRouter()
@@ -538,75 +539,6 @@ def review_bank_import(
     )
 
 
-def _default_pools() -> list[dict[str, Any]]:
-    return [
-        {
-            "id": "operation",
-            "label": "운영풀",
-            "amount": 0,
-            "ratio": 60,
-            "color": "#3182f6",
-            "note": "운영 자금",
-        },
-        {
-            "id": "reserve",
-            "label": "적립풀",
-            "amount": 0,
-            "ratio": 30,
-            "color": "#7c5cff",
-            "note": "예비 자금",
-        },
-        {
-            "id": "dividend",
-            "label": "배당풀",
-            "amount": 0,
-            "ratio": 10,
-            "color": "#ff8a3d",
-            "note": "참여자 배당",
-        },
-    ]
-
-
-def _allocate_to_pools(db: Session, amount: int) -> dict[str, int]:
-    settings_row = db.scalar(
-        select(Resource).where(Resource.resource_type == "finance_settings")
-    )
-    finance = (
-        dict(settings_row.payload)
-        if settings_row
-        else {"pools": _default_pools(), "flow": [], "notices": []}
-    )
-    pools = [dict(pool) for pool in finance.get("pools") or _default_pools()]
-    positive = [pool for pool in pools if _money(pool.get("ratio")) > 0]
-    ratio_total = sum(_money(pool.get("ratio")) for pool in positive)
-    if not positive or ratio_total <= 0:
-        pools = _default_pools()
-        positive = pools
-        ratio_total = 100
-    allocation: dict[str, int] = {}
-    remaining = amount
-    for index, pool in enumerate(positive):
-        share = (
-            remaining
-            if index == len(positive) - 1
-            else amount * _money(pool.get("ratio")) // ratio_total
-        )
-        pool["amount"] = _money(pool.get("amount")) + share
-        allocation[str(pool.get("id", index))] = share
-        remaining -= share
-    finance["pools"] = pools
-    if settings_row:
-        settings_row.payload = finance
-    else:
-        db.add(
-            Resource(resource_type="finance_settings", owner_id=None, payload=finance)
-        )
-        # SessionLocal disables autoflush; flush so a second receipt in this
-        # same commit batch reuses the settings row instead of creating one more.
-        db.flush()
-    return allocation
-
-
 @router.post("/finance/bank-import-commits", summary="확인된 은행 거래 반영")
 def commit_bank_imports(
     payload: BankImportCommit,
@@ -647,6 +579,7 @@ def commit_bank_imports(
                     409, f"거래 {record.id}에 연결된 수주 계약을 확인할 수 없습니다."
                 )
             if contract is None:
+                allocation = _allocate_to_pools(db, record.amount)
                 db.add(
                     Resource(
                         resource_type="finance_bank_income",
@@ -657,6 +590,7 @@ def commit_bank_imports(
                             "counterparty": record.counterparty,
                             "bankImportId": str(record.id),
                             "status": "반영 완료",
+                            "poolAllocation": allocation,
                         },
                     )
                 )
