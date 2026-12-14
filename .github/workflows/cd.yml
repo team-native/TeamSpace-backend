@@ -4,6 +4,7 @@ on:
   push:
     branches:
         - develop
+        - chore/cd
 
 concurrency:
   group: prod-deploy
