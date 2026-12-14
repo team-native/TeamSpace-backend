@@ -37,3 +37,5 @@ jobs:
             
             sudo systemctl restart teamspace
             sudo systemctl status teamspace --no-pager
+            sleep 5
+            curl -f https://native-teamspace.https.gsmsv.site/health
