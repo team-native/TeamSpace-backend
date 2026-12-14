@@ -31,7 +31,8 @@ jobs:
             
             git fetch origin develop
             git pull --ff-only origin develop
-
+            
+            source .venv/bin/activate
             pip install -r requirements.txt
             
             sudo systemctl restart teamspace
