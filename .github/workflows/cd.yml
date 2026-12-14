@@ -32,6 +32,8 @@ jobs:
             
             git fetch origin develop
             git pull --ff-only origin develop
+
+            pip install -r requirements.txt
             
             sudo systemctl restart teamspace
             sudo systemctl status teamspace --no-pager
