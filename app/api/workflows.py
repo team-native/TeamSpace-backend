@@ -111,21 +111,33 @@ def _notify_approval(
     )
 
 
-def _approval_files(db: Session, files: list[Any], user: User) -> list[dict[str, Any]]:
+def _file_reference_id(value: Any) -> str:
+    if isinstance(value, dict):
+        file_id = value.get("id", value.get("uploadId", value.get("fileId")))
+        if not file_id:
+            file_id = value.get("url") or value.get("downloadUrl")
+    else:
+        file_id = value
+    return str(file_id or "").split("/uploads/")[-1].split("?")[0]
+
+
+def _approval_files(
+    db: Session,
+    files: list[Any],
+    user: User,
+    allowed_upload_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     normalized = []
     for value in files:
-        if isinstance(value, dict):
-            file_id = value.get("id", value.get("uploadId", value.get("fileId")))
-            if not file_id and value.get("url"):
-                file_id = str(value["url"]).split("/uploads/")[-1].split("?")[0]
-        else:
-            file_id = str(value).split("/uploads/")[-1].split("?")[0]
+        file_id = _file_reference_id(value)
         if not file_id or not str(file_id).isdigit():
             raise HTTPException(422, "결재 첨부 파일 ID가 올바르지 않습니다.")
         upload = get_record(db, "upload", str(file_id))
-        if not is_record_owner(upload, user):
+        if not is_record_owner(upload, user) and str(upload.id) not in (
+            allowed_upload_ids or set()
+        ):
             raise HTTPException(
-                403, "본인이 업로드한 파일만 결재에 첨부할 수 있습니다."
+                403, "본인 또는 연결된 결재에 첨부된 파일만 사용할 수 있습니다."
             )
         normalized.append(
             {
@@ -1269,7 +1281,16 @@ def create_payout_request(
         "accountNumber": payload.account_number.strip(),
         "dueDate": payload.due_date,
         "memo": payload.memo,
-        "files": _approval_files(db, payload.files, user),
+        "files": _approval_files(
+            db,
+            payload.files,
+            user,
+            {
+                file_id
+                for value in approval.payload.get("files", [])
+                if (file_id := _file_reference_id(value)).isdigit()
+            },
+        ),
         "status": "지급 대기",
         "requestedBy": user.name,
         "requestedById": str(user.id),

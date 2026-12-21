@@ -179,6 +179,7 @@ def _can_download_upload(db: Session, upload: Resource, user: User) -> bool:
                     "event",
                     "inquiry",
                     "finance_contract",
+                    "payout_request",
                 }
             )
         )
@@ -187,6 +188,7 @@ def _can_download_upload(db: Session, upload: Resource, user: User) -> bool:
         refs = _upload_reference_ids(
             [
                 data.get("files", []),
+                data.get("paidFiles", []),
                 data.get("attachments", []),
                 data.get("fileId"),
                 data.get("contractFile"),
@@ -222,6 +224,10 @@ def _can_download_upload(db: Session, upload: Resource, user: User) -> bool:
                 return True
         elif record.resource_type == "finance_contract" and user_can_finance(user):
             return True
+        elif record.resource_type == "payout_request":
+            roles = {str(role).strip().casefold() for role in user.roles or []}
+            if roles.intersection({"fa", "admin", "founder"}):
+                return True
     return False
 
 
