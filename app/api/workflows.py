@@ -703,6 +703,17 @@ def finance_summary(
             select(Resource).where(Resource.resource_type == "finance_bank_income")
         )
     )
+    paid_payouts = list(
+        db.scalars(
+            select(Resource).where(
+                Resource.resource_type == "payout_request",
+                Resource.payload["status"].as_string() == "지급 완료",
+            )
+        )
+    )
+    paid_approval_ids = {
+        str(payout.payload.get("approvalId")) for payout in paid_payouts
+    }
     collected = [r for r in receipts if r.payload.get("status") == "입금 완료"]
     month_income = sum(
         int(r.payload.get("amount", 0))
@@ -718,12 +729,18 @@ def finance_summary(
         int(a.payload.get("amountValue", 0) or 0)
         for a in approvals
         if a.payload.get("status") == "승인"
+        and str(a.id) not in paid_approval_ids
         and str(a.payload.get("useDate", "")).startswith(selected_month)
     )
     month_expense += sum(
         int(e.payload.get("amount", 0) or 0)
         for e in bank_expenses
         if str(e.payload.get("date", "")).startswith(selected_month)
+    )
+    month_expense += sum(
+        int(payout.payload.get("paidAmount", 0) or 0)
+        for payout in paid_payouts
+        if str(payout.payload.get("paidAt", "")).startswith(selected_month)
     )
     settings_row = db.scalar(
         select(Resource).where(Resource.resource_type == "finance_settings")
@@ -740,11 +757,15 @@ def finance_summary(
         int(approval.payload.get("amountValue", 0) or 0)
         for approval in approvals
         if approval.payload.get("status") == "승인"
+        and str(approval.id) not in paid_approval_ids
     )
     bank_expense_total = sum(
         int(expense.payload.get("amount", 0) or 0) for expense in bank_expenses
     )
-    surplus = available - approved_expense_total - bank_expense_total
+    paid_payout_total = sum(
+        int(payout.payload.get("paidAmount", 0) or 0) for payout in paid_payouts
+    )
+    surplus = available - approved_expense_total - bank_expense_total - paid_payout_total
     flow = finance.get("flow", [])
     if not flow:
         flow_months = sorted(
@@ -1074,3 +1095,329 @@ def patch_finance_settings(
             changes["pools"] = normalize_pools(validated_pools)
         data = create_record(db, "finance_settings", changes)
     return envelope(data.payload, "재무 설정을 저장했습니다.")
+
+
+class PayoutRequestCreate(BaseModel):
+    approval_id: str = Field(alias="approvalId")
+    title: str = Field(min_length=1, max_length=200)
+    amount: int = Field(ge=0)
+    purpose: str = Field(min_length=1, max_length=2000)
+    payee: str = Field(min_length=1, max_length=200)
+    bank_name: str = Field(alias="bankName", min_length=1, max_length=100)
+    account_holder: str = Field(alias="accountHolder", min_length=1, max_length=100)
+    account_number: str = Field(alias="accountNumber", min_length=1, max_length=100)
+    due_date: str | None = Field(default=None, alias="dueDate")
+    memo: str = ""
+    files: list[Any] = Field(default_factory=list)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class PayoutPaidRequest(BaseModel):
+    paid_at: str = Field(alias="paidAt")
+    paid_amount: int = Field(alias="paidAmount", ge=0)
+    note: str = ""
+    files: list[Any] = Field(default_factory=list)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class PayoutHoldRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class PayoutCancelRequest(BaseModel):
+    reason: str = Field(default="", max_length=2000)
+
+
+PAYOUT_VIEW_ROLES = {"fa", "admin", "founder"}
+PAYOUT_MANAGER_ROLES = {"fa", "admin"}
+
+
+def _payout_roles(user: User) -> set[str]:
+    return {str(role).strip().casefold() for role in user.roles or []}
+
+
+def _require_payout_view(user: User) -> None:
+    if not _payout_roles(user).intersection(PAYOUT_VIEW_ROLES):
+        raise HTTPException(403, "지급 요청을 조회할 권한이 없습니다.")
+
+
+def _require_payout_founder(user: User) -> None:
+    if "founder" not in _payout_roles(user):
+        raise HTTPException(403, "Founder만 지급 요청을 처리할 수 있습니다.")
+
+
+def _require_payout_manager(user: User) -> None:
+    if not _payout_roles(user).intersection(PAYOUT_MANAGER_ROLES):
+        raise HTTPException(403, "FA 또는 Admin만 지급 요청을 관리할 수 있습니다.")
+
+
+def _payout_item(record: Resource) -> dict[str, Any]:
+    return {"id": str(record.id), **(record.payload or {})}
+
+
+def _get_payout_request(db: Session, payout_id: str) -> Resource:
+    return get_record(db, "payout_request", payout_id)
+
+
+def _notify_founders(db: Session, title: str, payout_id: int) -> None:
+    for founder in db.scalars(select(User)):
+        if "founder" in _payout_roles(founder):
+            notify_user(
+                db,
+                founder.id,
+                "재정",
+                title,
+                f"/inhouse/payouts/{payout_id}",
+                True,
+            )
+
+
+def _notify_payout_requester(
+    db: Session, record: Resource, title: str
+) -> None:
+    payload = record.payload or {}
+    notify_user(
+        db,
+        int(payload["requestedById"]),
+        "재정",
+        title,
+        f"/inhouse/payouts/{record.id}",
+        True,
+    )
+
+
+@router.get("/payout-requests", summary="지급 요청 목록")
+def get_payout_requests(
+    status: str | None = None,
+    approval_id: str | None = Query(None, alias="approvalId"),
+    cursor: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_view(user)
+    stmt = select(Resource).where(Resource.resource_type == "payout_request")
+    if status:
+        stmt = stmt.where(Resource.payload["status"].as_string() == status)
+    if approval_id:
+        stmt = stmt.where(Resource.payload["approvalId"].as_string() == approval_id)
+    if cursor:
+        try:
+            stmt = stmt.where(Resource.id < int(cursor))
+        except ValueError:
+            raise HTTPException(400, "cursor 값이 올바르지 않습니다.") from None
+    rows = list(db.scalars(stmt.order_by(Resource.id.desc()).limit(limit + 1)))
+    page = rows[:limit]
+    return envelope(
+        {
+            "items": [_payout_item(record) for record in page],
+            "nextCursor": str(page[-1].id) if len(rows) > limit and page else None,
+        }
+    )
+
+
+@router.get("/payout-requests/{payout_id}", summary="지급 요청 상세")
+def get_payout_request(
+    payout_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_view(user)
+    return envelope(_payout_item(_get_payout_request(db, payout_id)))
+
+
+@router.post("/payout-requests", status_code=201, summary="지급 요청 생성")
+def create_payout_request(
+    payload: PayoutRequestCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_manager(user)
+    approval = get_record(db, "approval", payload.approval_id)
+    if (
+        approval.payload.get("kind") != "비용 승인"
+        or approval.payload.get("status") != "승인"
+    ):
+        raise HTTPException(422, "승인 완료된 비용 승인 결재만 지급 요청할 수 있습니다.")
+    existing = db.scalars(
+        select(Resource).where(Resource.resource_type == "payout_request")
+    )
+    if any(
+        str((record.payload or {}).get("approvalId")) == str(approval.id)
+        and (record.payload or {}).get("status") != "취소"
+        for record in existing
+    ):
+        raise HTTPException(409, "해당 결재의 취소되지 않은 지급 요청이 이미 있습니다.")
+    if payload.due_date:
+        try:
+            date.fromisoformat(payload.due_date)
+        except ValueError:
+            raise HTTPException(422, "dueDate는 YYYY-MM-DD 형식이어야 합니다.") from None
+
+    data = {
+        "code": "",
+        "approvalId": str(approval.id),
+        "approvalTitle": str(approval.payload.get("title", "")),
+        "title": payload.title.strip(),
+        "amount": payload.amount,
+        "purpose": payload.purpose.strip(),
+        "payee": payload.payee.strip(),
+        "bankName": payload.bank_name.strip(),
+        "accountHolder": payload.account_holder.strip(),
+        "accountNumber": payload.account_number.strip(),
+        "dueDate": payload.due_date,
+        "memo": payload.memo,
+        "files": _approval_files(db, payload.files, user),
+        "status": "지급 대기",
+        "requestedBy": user.name,
+        "requestedById": str(user.id),
+        "requestedAt": iso(datetime.now().astimezone()),
+        "readBy": None,
+        "readAt": None,
+        "paidBy": None,
+        "paidAt": None,
+        "paidAmount": None,
+        "paidNote": None,
+        "paidFiles": [],
+        "holdReason": None,
+        "heldAt": None,
+        "canceledAt": None,
+        "cancelReason": None,
+    }
+    record = Resource(resource_type="payout_request", owner_id=user.id, payload=data)
+    db.add(record)
+    db.flush()
+    record.payload = {**data, "code": f"PAY-{datetime.now().year}-{record.id:03d}"}
+    db.commit()
+    db.refresh(record)
+    _notify_founders(db, "지급 요청이 도착했어요", record.id)
+    db.commit()
+    return envelope(_payout_item(record), "지급 요청을 생성했습니다.", 201)
+
+
+@router.post("/payout-requests/{payout_id}/read", summary="지급 요청 확인")
+def read_payout_request(
+    payout_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_founder(user)
+    record = _get_payout_request(db, payout_id)
+    data = dict(record.payload or {})
+    if data.get("status") == "지급 대기":
+        data.update(
+            {
+                "status": "확인함",
+                "readBy": user.name,
+                "readAt": iso(datetime.now().astimezone()),
+            }
+        )
+        record.payload = data
+        db.commit()
+        _notify_payout_requester(db, record, "Founder가 지급 요청을 확인했어요")
+        db.commit()
+    return envelope(_payout_item(record))
+
+
+@router.post("/payout-requests/{payout_id}/paid", summary="지급 완료 처리")
+def mark_payout_paid(
+    payout_id: str,
+    payload: PayoutPaidRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_founder(user)
+    record = _get_payout_request(db, payout_id)
+    data = dict(record.payload or {})
+    if data.get("status") not in {"지급 대기", "확인함"}:
+        raise HTTPException(409, "지급 대기 또는 확인함 상태에서만 지급 완료할 수 있습니다.")
+    try:
+        date.fromisoformat(payload.paid_at)
+    except ValueError:
+        raise HTTPException(422, "paidAt은 YYYY-MM-DD 형식이어야 합니다.") from None
+    data.update(
+        {
+            "status": "지급 완료",
+            "paidBy": user.name,
+            "paidAt": payload.paid_at,
+            "paidAmount": payload.paid_amount,
+            "paidNote": payload.note,
+            "paidFiles": _approval_files(db, payload.files, user),
+        }
+    )
+    record.payload = data
+    db.commit()
+    _notify_payout_requester(db, record, "지급이 완료됐어요")
+    db.commit()
+    return envelope(_payout_item(record))
+
+
+@router.post("/payout-requests/{payout_id}/hold", summary="지급 요청 보류")
+def hold_payout_request(
+    payout_id: str,
+    payload: PayoutHoldRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_founder(user)
+    record = _get_payout_request(db, payout_id)
+    data = dict(record.payload or {})
+    if data.get("status") not in {"지급 대기", "확인함"}:
+        raise HTTPException(409, "지급 대기 또는 확인함 상태에서만 보류할 수 있습니다.")
+    data.update(
+        {
+            "status": "보류",
+            "holdReason": payload.reason.strip(),
+            "heldAt": iso(datetime.now().astimezone()),
+        }
+    )
+    record.payload = data
+    db.commit()
+    _notify_payout_requester(db, record, "지급이 보류됐어요")
+    db.commit()
+    return envelope(_payout_item(record))
+
+
+@router.post("/payout-requests/{payout_id}/resume", summary="지급 요청 보류 해제")
+def resume_payout_request(
+    payout_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_founder(user)
+    record = _get_payout_request(db, payout_id)
+    data = dict(record.payload or {})
+    if data.get("status") != "보류":
+        raise HTTPException(409, "보류 상태인 지급 요청만 다시 진행할 수 있습니다.")
+    data["status"] = "확인함"
+    record.payload = data
+    db.commit()
+    return envelope(_payout_item(record))
+
+
+@router.post("/payout-requests/{payout_id}/cancel", summary="지급 요청 취소")
+def cancel_payout_request(
+    payout_id: str,
+    payload: PayoutCancelRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_payout_manager(user)
+    record = _get_payout_request(db, payout_id)
+    data = dict(record.payload or {})
+    if data.get("status") in {"지급 완료", "취소"}:
+        raise HTTPException(409, "지급 완료 또는 취소된 요청은 다시 취소할 수 없습니다.")
+    data.update(
+        {
+            "status": "취소",
+            "canceledAt": iso(datetime.now().astimezone()),
+            "cancelReason": payload.reason.strip() or None,
+        }
+    )
+    record.payload = data
+    db.commit()
+    _notify_founders(db, "지급 요청이 취소됐어요", record.id)
+    db.commit()
+    return envelope(_payout_item(record))

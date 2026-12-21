@@ -62,7 +62,7 @@ from app.services.security import hash_password
 router = APIRouter()
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-ASSIGNABLE_ROLES = {"Admin", "Leader", "FA", "Member", "PM"}
+ASSIGNABLE_ROLES = {"Admin", "Leader", "FA", "Member", "PM", "Founder"}
 logger = logging.getLogger(__name__)
 
 
@@ -234,7 +234,8 @@ def _validated_roles(roles: list[str]) -> list[str]:
     normalized = list(dict.fromkeys(str(role).strip() for role in roles))
     if not normalized or any(role not in ASSIGNABLE_ROLES for role in normalized):
         raise HTTPException(
-            422, "역할은 Admin, Leader, FA, Member, PM 중에서 선택해주세요."
+            422,
+            "역할은 Admin, Leader, FA, Founder, Member, PM 중에서 선택해주세요.",
         )
     return normalized
 
