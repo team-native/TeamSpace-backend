@@ -35,20 +35,21 @@ def _template_usage_counts(db: Session, slugs: list[str]) -> dict[str, int]:
     if not slugs:
         return {}
     start, end = _month_window()
-    rows = db.execute(
-        select(
-            Resource.payload["templateSlug"].as_string(),
-            func.count(Resource.id),
-        )
+    records = db.scalars(
+        select(Resource)
         .where(
             Resource.resource_type == "approval",
-            Resource.payload["templateSlug"].as_string().in_(slugs),
             Resource.created_at >= start,
             Resource.created_at < end,
         )
-        .group_by(Resource.payload["templateSlug"].as_string())
     )
-    return {str(slug): int(count) for slug, count in rows if slug is not None}
+    requested_slugs = set(slugs)
+    counts: dict[str, int] = {}
+    for record in records:
+        template_slug = str((record.payload or {}).get("templateSlug") or "")
+        if template_slug in requested_slugs:
+            counts[template_slug] = counts.get(template_slug, 0) + 1
+    return counts
 
 
 def _doc_read_status(db: Session, user: User, slug: str) -> tuple[bool, str | None]:
