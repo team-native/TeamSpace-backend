@@ -1,0 +1,41 @@
+name: CD
+
+on:
+  push:
+    branches:
+        - develop
+
+concurrency:
+  group: prod-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: checkout code
+        uses: actions/checkout@v4
+      
+      - name: Deploy backend
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
+        with:
+          username: ubuntu
+          host: ${{ secrets.SERVER_HOST }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_KEY }}
+          scripts: |
+            set -e
+            cd ~/TeamSpace-backend
+            
+            git fetch origin develop
+            git pull --ff-only origin develop
+            
+            source .venv/bin/activate
+            pip install -r requirements.txt
+            
+            sudo systemctl restart teamspace
+            sudo systemctl status teamspace --no-pager
+            sleep 5
+            curl -f https://native-teamspace.https.gsmsv.site/health
