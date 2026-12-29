@@ -528,8 +528,18 @@ def _decide(approval_id: str, action: str, reason: str | None, db: Session, user
     except HTTPException:
         if not _is_fa(user):
             raise
-        line.append({"who": user.name, "userId": user.id, "role": "승인", "state": "done", "at": now})
+        # FA는 최종 승인자이므로 이전 결재선의 현재 차례가 아니어도 결정할 수 있다.
+        line.append(
+            {
+                "who": user.name,
+                "userId": user.id,
+                "role": "승인",
+                "state": "done",
+                "at": now,
+            }
+        )
     if _is_fa(user):
+        # 이전 다단계 결재선이 남아 있어도 FA 결정으로 종결한다.
         line = [step for step in line if step.get("state") == "done"]
     data = {**record.payload, "line": line}
     if action == "reject":
@@ -544,8 +554,13 @@ def _decide(approval_id: str, action: str, reason: str | None, db: Session, user
             False,
         )
     else:
-        next_step = None if _is_fa(user) else next(
-            (i for i, step in enumerate(line) if step.get("state") == "wait"), None
+        next_step = (
+            None
+            if _is_fa(user)
+            else next(
+                (i for i, step in enumerate(line) if step.get("state") == "wait"),
+                None,
+            )
         )
         if next_step is None:
             data["status"] = "승인"
