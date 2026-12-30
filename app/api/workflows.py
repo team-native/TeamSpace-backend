@@ -1,5 +1,5 @@
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -966,6 +966,50 @@ def get_receipts(
             "totals": totals,
         }
     )
+
+
+@router.get("/finance/daily-income", summary="일별 수입")
+def get_daily_income(
+    from_date: str = Query(..., alias="from"),
+    to_date: str = Query(..., alias="to"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    require_finance(user)
+    try:
+        start_date = date.fromisoformat(from_date)
+        end_date = date.fromisoformat(to_date)
+    except ValueError:
+        raise HTTPException(400, "from과 to는 YYYY-MM-DD 형식이어야 합니다.") from None
+    if start_date > end_date:
+        raise HTTPException(400, "from은 to보다 늦을 수 없습니다.")
+
+    daily_totals: dict[str, int] = {}
+    records = db.scalars(
+        select(Resource).where(
+            Resource.resource_type.in_(["finance_receipt", "finance_bank_income"])
+        )
+    )
+    for record in records:
+        payload = record.payload or {}
+        if record.resource_type == "finance_receipt" and payload.get("status") != "입금 완료":
+            continue
+        income_date = str(payload.get("date", ""))[:10]
+        try:
+            parsed_date = date.fromisoformat(income_date)
+            amount = parse_money(payload.get("amount"))
+        except (ValueError, TypeError):
+            continue
+        if start_date <= parsed_date <= end_date:
+            daily_totals[income_date] = daily_totals.get(income_date, 0) + amount
+
+    items = []
+    current_date = start_date
+    while current_date <= end_date:
+        day = current_date.isoformat()
+        items.append({"date": day, "amount": daily_totals.get(day, 0)})
+        current_date += timedelta(days=1)
+    return envelope({"items": items})
 
 
 @router.get("/finance/contracts/{project}", summary="계약 상세")
